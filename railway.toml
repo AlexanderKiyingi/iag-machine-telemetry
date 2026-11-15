@@ -5,9 +5,10 @@
 # aggregate daemon are separate Railway services from the same image with
 # startCommand overridden — see bottom.
 #
-# The API gateway fronts HTTP ingest. Register BEFORE /api/v1/production:
+# The API gateway fronts HTTP ingest under MES (MES owns production-machine IoT
+# for CMMS and production). Register BEFORE /api/v1/mes:
 #
-#     /api/v1/production/api/iot/readings  →  UPSTREAM_MACHINE_TELEMETRY_INGEST
+#     /api/v1/mes/api/iot/readings  →  UPSTREAM_MACHINE_TELEMETRY_INGEST
 #     rewritePrefix: /api/iot/readings
 #
 # Policy marks POST on that prefix `public: true`, so the device's
@@ -16,7 +17,7 @@
 #
 # Public device endpoint (no new domain):
 #
-#     POST https://<gateway>/api/v1/production/api/iot/readings
+#     POST https://<gateway>/api/v1/mes/api/iot/readings
 #
 # Keep this service private. Point the gateway at the internal address:
 #

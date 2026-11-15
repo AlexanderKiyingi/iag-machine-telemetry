@@ -31,9 +31,9 @@ Machines / PLC relays
 
 | Component | Repo | Responsibility |
 |-----------|------|----------------|
-| **machine-telemetry** | this repo (`edge/machine-telemetry`) | Ingest, OEE rollup, downtime detection |
-| **iag-production** | `services/operations/production` | Production runs/orders, reads, device admin, migrations |
-| **iag-mes** | `services/operations/mes` | CMMS/maintenance, downtime + fault pareto reads |
+| **machine-telemetry** | this repo (`edge/machine-telemetry`) | High-throughput ingest, OEE rollup, downtime detection (private worker) |
+| **iag-mes** | `services/operations/mes` | Owns production-machine IoT for CMMS **and** production: schema, device registry, telemetry reads, downtime |
+| **iag-production** | `services/operations/production` | Production runs/orders; consumes sensor events via Kafka (`mes.machine.state`, downtime) |
 
 Go module path: `github.com/iag/machine-telemetry`. GitHub / folder name: **machine-telemetry**.
 
@@ -123,7 +123,7 @@ The added tables come from **MES** migration `006_machine_telemetry.sql` (schema
 | Piece | How |
 |-------|-----|
 | Compose | `machine-telemetry-ingest` (:4090), `machine-telemetry-mtp` (:5037), `machine-telemetry-aggregate` (`AGG_INTERVAL=1h`) |
-| Gateway | `POST /api/v1/production/api/iot/readings` → `UPSTREAM_MACHINE_TELEMETRY_INGEST` (public; device Bearer key) |
+| Gateway | `POST /api/v1/mes/api/iot/readings` → `UPSTREAM_MACHINE_TELEMETRY_INGEST` (public; device Bearer key). MES owns IoT for CMMS + production. |
 | Device admin | MES `GET/POST /api/v1/iot/devices` (perm `mes.manage_iot_device`); `GET /api/v1/iot/ingestion` for the public URL |
 | Railway | `edge/machine-telemetry/railway.toml` for HTTP ingest; MTP + aggregate as separate services |
 
