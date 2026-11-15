@@ -118,13 +118,14 @@ The added tables come from **MES** migration `006_machine_telemetry.sql` (schema
 `mes`). The service DSN must put `mes` on the `search_path` (see
 `config/.env.example`). Requires the TimescaleDB extension on the hypertable.
 
-## Monorepo wiring
+## Production wiring
 
-```go
-// services/operations/mes/go.mod
-require github.com/iag/machine-telemetry v0.0.0
-replace github.com/iag/machine-telemetry => ../../../edge/machine-telemetry
-```
+| Piece | How |
+|-------|-----|
+| Compose | `machine-telemetry-ingest` (:4090), `machine-telemetry-mtp` (:5037), `machine-telemetry-aggregate` (`AGG_INTERVAL=1h`) |
+| Gateway | `POST /api/v1/production/api/iot/readings` → `UPSTREAM_MACHINE_TELEMETRY_INGEST` (public; device Bearer key) |
+| Device admin | MES `GET/POST /api/v1/iot/devices` (perm `mes.manage_iot_device`); `GET /api/v1/iot/ingestion` for the public URL |
+| Railway | `edge/machine-telemetry/railway.toml` for HTTP ingest; MTP + aggregate as separate services |
 
 ## Environment
 

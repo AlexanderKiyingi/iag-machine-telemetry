@@ -1,16 +1,20 @@
 // Command aggregate rolls raw readings into the daily OEE table and detected
-// downtime events. Intended to run as a scheduled job (cron / Railway job).
+// downtime events. Intended to run as a scheduled job (cron / Railway job),
+// or as a long-running daemon when AGG_INTERVAL is set (e.g. 1h).
 //
 //	DATABASE_URL=... go run ./cmd/aggregate                 # rolls up yesterday + today
 //	DATABASE_URL=... AGG_FROM=2026-06-01 AGG_TO=2026-06-13 go run ./cmd/aggregate
 //	DATABASE_URL=... PURGE_DAYS=180 go run ./cmd/aggregate  # also drop readings older than 180d
+//	DATABASE_URL=... AGG_INTERVAL=1h go run ./cmd/aggregate # loop forever
 package main
 
 import (
 	"context"
 	"log/slog"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/iag/machine-telemetry/iot"
@@ -33,6 +37,37 @@ func main() {
 	}
 	store := iot.NewSplitStore(registryPool, telemetryPool)
 
+	interval := durationEnv("AGG_INTERVAL", 0)
+	if interval <= 0 {
+		if err := runOnce(store); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	slog.Info("aggregate daemon started", "interval", interval.String())
+	if err := runOnce(store); err != nil {
+		slog.Error("initial aggregate failed", "err", err)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			slog.Info("aggregate daemon stopping")
+			return
+		case <-ticker.C:
+			if err := runOnce(store); err != nil {
+				slog.Error("aggregate failed", "err", err)
+			}
+		}
+	}
+}
+
+func runOnce(store *iot.Store) error {
 	ctx := context.Background()
 	from, to := dateWindow()
 	params := iot.AggregateParams{IdealCyclesPerMin: floatEnv("IDEAL_CYCLES_PER_MIN", 0)}
@@ -40,7 +75,7 @@ func main() {
 	pairs, err := store.DistinctAssetDays(ctx, from, to)
 	if err != nil {
 		slog.Error("distinct machine-days", "err", err)
-		os.Exit(1)
+		return err
 	}
 	slog.Info("aggregating", "from", from.Format("2006-01-02"), "to", to.Format("2006-01-02"), "machineDays", len(pairs))
 
@@ -92,6 +127,7 @@ func main() {
 			slog.Info("purged old readings", "before", cutoff.Format("2006-01-02"), "rows", n)
 		}
 	}
+	return nil
 }
 
 // dateWindow returns [from, to) as UTC midnights. Defaults to yesterday..tomorrow
@@ -126,6 +162,15 @@ func floatEnv(key string, fallback float64) float64 {
 	if v := os.Getenv(key); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			return f
+		}
+	}
+	return fallback
+}
+
+func durationEnv(key string, fallback time.Duration) time.Duration {
+	if v := os.Getenv(key); v != "" {
+		if d, err := time.ParseDuration(v); err == nil {
+			return d
 		}
 	}
 	return fallback

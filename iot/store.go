@@ -214,6 +214,71 @@ func (s *Store) AuthenticateAPIKey(ctx context.Context, plaintext string) (*Devi
 	return &d, nil
 }
 
+// GetDevice loads one registry row by id.
+func (s *Store) GetDevice(ctx context.Context, id int64) (*Device, error) {
+	q := fmt.Sprintf(`
+        SELECT id, serial, COALESCE(label,''), COALESCE(asset_tag,''),
+               api_key_hash IS NOT NULL, is_active, last_seen, COALESCE(last_ip,''), created_at
+        FROM %s WHERE id = $1`, DevicesTable)
+	var d Device
+	err := s.op().QueryRow(ctx, q, id).Scan(
+		&d.ID, &d.Serial, &d.Label, &d.AssetTag,
+		&d.HasAPIKey, &d.IsActive, &d.LastSeen, &d.LastIP, &d.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrDeviceNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+// UpdateDeviceInput patches label / asset binding / active flag.
+type UpdateDeviceInput struct {
+	Label    *string
+	AssetTag *string
+	IsActive *bool
+}
+
+// UpdateDevice applies a partial update and invalidates the auth cache when
+// the device is deactivated (so a revoked key stops working immediately).
+func (s *Store) UpdateDevice(ctx context.Context, id int64, in UpdateDeviceInput) (*Device, error) {
+	cur, err := s.GetDevice(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	label := cur.Label
+	asset := cur.AssetTag
+	active := cur.IsActive
+	if in.Label != nil {
+		label = *in.Label
+	}
+	if in.AssetTag != nil {
+		asset = *in.AssetTag
+	}
+	if in.IsActive != nil {
+		active = *in.IsActive
+	}
+	q := fmt.Sprintf(`
+        UPDATE %s SET label = NULLIF($1, ''), asset_tag = NULLIF($2, ''), is_active = $3
+        WHERE id = $4
+        RETURNING id, serial, COALESCE(label,''), COALESCE(asset_tag,''),
+                  api_key_hash IS NOT NULL, is_active, last_seen, COALESCE(last_ip,''), created_at`, DevicesTable)
+	var d Device
+	err = s.op().QueryRow(ctx, q, label, asset, active, id).Scan(
+		&d.ID, &d.Serial, &d.Label, &d.AssetTag,
+		&d.HasAPIKey, &d.IsActive, &d.LastSeen, &d.LastIP, &d.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if cur.IsActive && !d.IsActive {
+		s.InvalidateDeviceAuth()
+	}
+	return &d, nil
+}
+
 // RotateAPIKey issues a fresh plaintext key and updates the stored digest.
 // The plaintext is shown to the caller exactly once.
 func (s *Store) RotateAPIKey(ctx context.Context, id int64) (string, error) {

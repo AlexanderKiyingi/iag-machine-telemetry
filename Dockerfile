@@ -19,6 +19,13 @@ WORKDIR /app
 COPY --from=build /out/ /app/
 ENV ADDR=:4090 LOG_FORMAT=json
 EXPOSE 4090 5037
-# Default: HTTP ingest. Override for TCP gateway: command: ["/app/gateway"]
-# Run the rollup job: command: ["/app/aggregate"]
-ENTRYPOINT ["/app/ingest"]
+# Default: HTTP ingest. One image, multiple binaries — pick one per service:
+#
+#   HTTP JSON ingest         :4090   /app/ingest      (this default)
+#   MTP binary TCP           :5037   /app/gateway
+#   Daily OEE + downtime     job     /app/aggregate
+#
+# CMD, not ENTRYPOINT. With ENTRYPOINT, Compose `command:` and Railway
+# `startCommand` APPEND rather than replace — so `command: ["/app/gateway"]`
+# would run `/app/ingest /app/gateway` and listen on the wrong port.
+CMD ["/app/ingest"]

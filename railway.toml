@@ -1,0 +1,56 @@
+# Railway config-as-code for machine-telemetry HTTP ingest (repo root = service root).
+# https://docs.railway.com/config-as-code/reference
+#
+# This file configures `/app/ingest` (Dockerfile default CMD). MTP TCP and the
+# aggregate daemon are separate Railway services from the same image with
+# startCommand overridden — see bottom.
+#
+# The API gateway fronts HTTP ingest. Register BEFORE /api/v1/production:
+#
+#     /api/v1/production/api/iot/readings  →  UPSTREAM_MACHINE_TELEMETRY_INGEST
+#     rewritePrefix: /api/iot/readings
+#
+# Policy marks POST on that prefix `public: true`, so the device's
+# Authorization: Bearer <api-key> passes through; this service validates it
+# against mes_iot_devices.
+#
+# Public device endpoint (no new domain):
+#
+#     POST https://<gateway>/api/v1/production/api/iot/readings
+#
+# Keep this service private. Point the gateway at the internal address:
+#
+#     UPSTREAM_MACHINE_TELEMETRY_INGEST=http://<service>.railway.internal:4090
+
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+healthcheckPath = "/ready"
+healthcheckTimeout = 30
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3
+numReplicas = 1
+
+# Railway injects PORT; cmd/ingest prefers ADDR, then PORT, then :4090.
+# Do not also set ADDR, or PORT is ignored and the healthcheck misses.
+#
+# Variables:
+#   DATABASE_URL   REQUIRED. Copy the MES service DATABASE_URL (svc_iag_mes
+#                  role so search_path includes `mes`). Tables are unqualified
+#                  (mes_machine_telemetry, mes_iot_devices, …).
+#   REGISTRY_DATABASE_URL  Leave UNSET unless splitting timeseries onto another
+#                          host. Unset = single pool (correct for one Postgres).
+#   REDIS_URL              Optional live fan-out.
+#   DB_MAX_CONNS=10        Shared Postgres; default 30 is generous.
+#   LOG_FORMAT=json
+#
+# MTP TCP listener — separate service, same image:
+#   startCommand = "/app/gateway"
+#   IOT_ADDR=:5037 + Railway TCP Proxy
+#
+# Aggregate daemon — separate service or cron:
+#   startCommand = "/app/aggregate"
+#   AGG_INTERVAL=1h
+#   PURGE_DAYS=180
