@@ -50,9 +50,14 @@ the only retention in force until the extension is installed.
 
 | Binary | Default | Description |
 |--------|---------|-------------|
-| `/app/ingest` | `:4090` | `POST /v1/readings`, `POST /api/iot/readings` |
+| `/app/ingest` | `:4090` | `POST /v1/readings`, `POST /api/iot/readings`; `/ready` pings DB |
 | `/app/gateway` | `:5037` | MTP (Machine Telemetry Protocol) binary TCP |
 | `/app/aggregate` | job | Daily OEE rollup + downtime detection (+ optional purge) |
+
+Ingress runbook: [docs/TELEMETRY_INGRESS.md](docs/TELEMETRY_INGRESS.md). Postgres
+`search_path` defaults to `mes, public` (`PG_SEARCH_PATH`); boot refuses a
+shadowed/unresolvable `mes_machine_telemetry`. MES serves hypertable reads at
+`/api/v1/assets/:tag/machine-readings` and `/machine-oee`.
 
 ## Reading shape (HTTP)
 
