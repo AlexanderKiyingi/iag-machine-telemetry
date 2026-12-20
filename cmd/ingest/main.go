@@ -58,12 +58,25 @@ func main() {
 	r.Use(gin.Recovery())
 	r.Use(securityHeaders())
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok", "version": version}) })
-	r.GET("/ready", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
+	r.GET("/ready", func(c *gin.Context) {
+		pingCtx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+		defer cancel()
+		if err := telemetryPool.Ping(pingCtx); err != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "not_ready", "database": false})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "database": true})
+	})
 	r.POST("/v1/readings", func(c *gin.Context) { handleReadings(c, store, hub) })
-	// Legacy/alt path for relays configured against a domain /api/iot/readings.
+	// Path relays use through the API gateway (/api/v1/mes/api/iot/readings → here).
 	r.POST("/api/iot/readings", func(c *gin.Context) { handleReadings(c, store, hub) })
 
-	srv := &http.Server{Addr: addr, Handler: r, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+	}
 	go func() {
 		slog.Info("machine-telemetry HTTP ingest listening", "addr", addr, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -81,15 +94,26 @@ func main() {
 	_ = srv.Shutdown(shutdownCtx)
 }
 
+// maxIngestBodyBytes caps a single ingest request. MaxIngestBatch (1000) readings
+// fit under this; larger bodies are rejected before buffering into memory.
+const maxIngestBodyBytes = 8 << 20 // 8 MiB
+
 func handleReadings(c *gin.Context, store *iot.Store, hub *iot.Hub) {
+	start := time.Now()
 	apiKey := bearerToken(c)
 	if apiKey == "" {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "missing Authorization: Bearer <api-key>"})
 		return
 	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxIngestBodyBytes)
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
+			return
+		}
+		c.JSON(http.StatusBadRequest, gin.H{"error": "could not read request body"})
 		return
 	}
 	res, err := iot.IngestHTTPBatch(c.Request.Context(), store, hub, apiKey, body, c.ClientIP())
@@ -98,16 +122,16 @@ func handleReadings(c *gin.Context, store *iot.Store, hub *iot.Hub) {
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid device api key"})
 			return
 		}
+		slog.Warn("ingest rejected", "path", c.FullPath(), "ip", c.ClientIP(),
+			"err", err, "ms", time.Since(start).Milliseconds())
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	slog.Info("ingest accepted", "path", c.FullPath(), "accepted", res.Accepted,
+		"registrySyncFailed", res.RegistrySyncFailed, "ms", time.Since(start).Milliseconds())
 	c.JSON(http.StatusAccepted, res)
 }
 
-// securityHeaders emits the platform-wide baseline browser security header set.
-// CSP is strict because the ingest API is JSON-only — it returns either
-// {"accepted": n} or an error object, never HTML or static assets. HSTS is gated
-// on TLS termination so plain-HTTP dev does not lock the browser into HTTPS.
 func securityHeaders() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
